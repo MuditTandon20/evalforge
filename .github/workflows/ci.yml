@@ -1,0 +1,39 @@
+name: ci
+
+on:
+  push: {branches: [main]}
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "${{ matrix.python }}", cache: pip}
+      - run: pip install -e ".[dev]"
+      - run: ruff check .
+      - run: pytest --cov=evalforge --cov-report=term-missing --cov-fail-under=80
+
+  # Dogfooding: EvalForge gates its own example suite, exactly like a customer would.
+  eval-gate:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -e .
+      - name: start api
+        run: |
+          EVALFORGE_ADMIN_TOKEN=ci uvicorn evalforge.main:create_app --factory --port 8000 &
+          for i in $(seq 1 30); do curl -sf localhost:8000/healthz && break; sleep 1; done
+      - name: run quality gate
+        run: |
+          export EVALFORGE_API_KEY=$(curl -s -X POST localhost:8000/v1/orgs \
+            -H 'x-admin-token: ci' -H 'content-type: application/json' \
+            -d '{"name":"ci"}' | python -c 'import sys,json;print(json.load(sys.stdin)["api_key"])')
+          evalforge run examples/support_bot.yaml --label "$GITHUB_SHA" --min-pass-rate 0.75
